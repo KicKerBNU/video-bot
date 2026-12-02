@@ -8,6 +8,10 @@ export interface ScriptSegment {
   searchQuery: string;
   /** Rich prompt for Kling AI image generation */
   imagePrompt?: string;
+  /** Stable id for rotating scene pools (e.g. security). */
+  visualSceneId?: string;
+  /** Pool category for usage tracking (e.g. security). */
+  visualSceneCategory?: string;
 }
 
 export interface VideoScript {

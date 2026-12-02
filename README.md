@@ -51,23 +51,6 @@ Persistent volumes:
 
 To inspect videos on the host, uncomment the `./output:/app/output` bind mount in `docker-compose.yml`.
 
-## Railway
-
-Live service: https://video-gen-production-d57f.up.railway.app
-
-Configured via `railway.toml` + `Dockerfile`. Persistent volume at `/data`.
-
-```bash
-railway link
-railway up -d
-railway logs
-```
-
-Ops:
-- `GET https://video-gen-production-d57f.up.railway.app/health`
-- `POST https://video-gen-production-d57f.up.railway.app/pipeline/run`
-- `GET https://video-gen-production-d57f.up.railway.app/pipeline/status`
-
 ## Ops endpoints
 
 - `GET /health` — liveness
@@ -98,12 +81,12 @@ Notes:
 MoviePy-style pipeline, fully in Node:
 
 1. **TTS** — Always renders **Edge** (`video-edge.mp4` / `video.mp4`) plus a **clone** copy (`video-clone.mp4`) when the local voice pack is ready; both are emailed
-2. **Local Wan images** — open-source Wan2.1 stills per news segment (no cloud credits; Openverse fallback)
+2. **Images** — theme library first (`assets/image-library/{category}/{sceneId}/`), then live Wan if missing (result is cached into the library); Openverse fallback
 3. **Sharp + FFmpeg** — vertical slideshow + audio (no burned-in captions; platforms handle legends)
 
 Code lives under `src/video/engine/`.
 
-Default voice: `EDGE_TTS_VOICE=en-US-GuyNeural` with `TTS_PROVIDER=edge`. Railway and Docker stay on Edge. The Mac LaunchAgent pipeline can clone your voice locally.
+Default voice: `EDGE_TTS_VOICE=en-US-GuyNeural` with `TTS_PROVIDER=edge`. Docker stays on Edge. The Mac LaunchAgent pipeline can clone your voice locally.
 
 ### Local cloned voice (Mac)
 
@@ -184,7 +167,7 @@ Without a working AI provider, the bot falls back to Openverse stills automatica
 1. Cron (`CRON_SCHEDULE`, default `1 8 * * *`) runs at **08:01 in this machine's local timezone** (`CRON_TIMEZONE` defaults to the OS timezone). If today's digest isn't ready or the fetch fails, it retries up to **10 times every 10 minutes** (`PIPELINE_RETRY_ATTEMPTS` / `PIPELINE_RETRY_DELAY_MS`).
 2. Fetches `NEWS_API_URL` (`/api/digest`) and builds today's video script from `headline` + `bullets` (digest id uses the local calendar day)
 3. TTS with word timestamps — Edge always, plus local XTTS clone when the voice pack is ready (both videos emailed)
-4. Local Wan images timed to each news segment (Openverse fallback)
+4. Images per segment: library hit when the theme/scene is cached, otherwise live Wan (then cached) / Openverse fallback
 5. Custom FFmpeg engine renders 1080×1920 slideshow video (no on-screen script text)
 6. Builds `threads.jpg` (vertical post card) and `youtube-thumbnail.jpg` (**2160×3840, 9:16** — [YouTube Shorts custom thumbnail](https://support.google.com/youtube/answer/72431))
 7. Publishes to Twitter/X and TikTok (or emails assets when `SKIP_PUBLISH=true`). Email attaches `video.mp4` + captions

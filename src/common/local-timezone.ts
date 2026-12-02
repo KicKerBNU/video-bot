@@ -26,3 +26,11 @@ export function toLocalDayId(date: Date | string = new Date()): string {
 
   return `${year}-${month}-${day}`;
 }
+
+/** Local calendar day id shifted by `dayOffset` (e.g. -6 for six days ago). */
+export function localDayOffset(dayOffset: number, from: Date = new Date()): string {
+  const [year, month, day] = toLocalDayId(from).split('-').map(Number);
+  // Shift on a UTC noon anchor so calendar math doesn't trip DST edges.
+  const shifted = new Date(Date.UTC(year, month - 1, day + dayOffset, 12, 0, 0));
+  return toLocalDayId(shifted);
+}

@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { access, mkdir, writeFile } from 'fs/promises';
+import { access, mkdir, readFile } from 'fs/promises';
 import { join } from 'path';
 import sharp from 'sharp';
 import { AppConfigService } from '../config/app-config.service';
@@ -7,6 +7,7 @@ import { VIDEO_HEIGHT, VIDEO_WIDTH } from '../common/video-constants';
 import { ScriptSegment } from '../common/types';
 import { createBackgroundImage } from '../video/engine/background';
 import { HuggingFaceImageClient } from './huggingface.client';
+import { pickLibraryImage, saveLibraryImage } from './image-library';
 import { KlingImageClient } from './kling.client';
 import { WanImageClient } from './wan.client';
 
@@ -24,7 +25,13 @@ export interface PreparedImage {
   segmentId: string;
   path: string;
   query: string;
-  provider: 'wan' | 'huggingface' | 'kling' | 'openverse' | 'fallback';
+  provider:
+    | 'library'
+    | 'wan'
+    | 'huggingface'
+    | 'kling'
+    | 'openverse'
+    | 'fallback';
 }
 
 @Injectable()
@@ -49,7 +56,9 @@ export class ImageService {
 
     const prepared: PreparedImage[] = [];
     const usedUrls = new Set<string>();
+    const usedLibraryPaths = new Set<string>();
     const provider = this.appConfig.imageProvider;
+    const libraryRoot = join(process.cwd(), this.appConfig.imageLibraryDir);
 
     if (provider === 'wan' && !this.wan.isConfigured) {
       this.logger.warn(
@@ -91,12 +100,21 @@ export class ImageService {
       try {
         let providerUsed: PreparedImage['provider'] = 'openverse';
 
-        if (provider === 'wan' && this.wan.isConfigured) {
+        const libraryHit = await this.tryLibraryImage(
+          segment,
+          libraryRoot,
+          target,
+          usedLibraryPaths,
+        );
+        if (libraryHit) {
+          providerUsed = 'library';
+        } else if (provider === 'wan' && this.wan.isConfigured) {
           const prompt = this.buildAiPrompt(segment);
           this.logger.log(`Wan generating image for ${segment.id}`);
           const buffer = await this.wan.generateImageBuffer(prompt);
           await this.fitBuffer(buffer, target);
           providerUsed = 'wan';
+          await this.maybeCacheToLibrary(segment, libraryRoot, target);
         } else if (provider === 'huggingface' && this.huggingFace.isConfigured) {
           const prompt = this.buildAiPrompt(segment);
           this.logger.log(`Hugging Face generating image for ${segment.id}`);
@@ -173,6 +191,68 @@ export class ImageService {
     }
 
     return prepared;
+  }
+
+  private async tryLibraryImage(
+    segment: ScriptSegment,
+    libraryRoot: string,
+    target: string,
+    usedLibraryPaths: Set<string>,
+  ): Promise<boolean> {
+    const category = segment.visualSceneCategory?.trim();
+    const sceneId = segment.visualSceneId?.trim();
+    if (!category || !sceneId) {
+      return false;
+    }
+
+    const picked = await pickLibraryImage(
+      libraryRoot,
+      category,
+      sceneId,
+      usedLibraryPaths,
+    );
+    if (!picked) {
+      return false;
+    }
+
+    await this.fitFile(picked, target);
+    usedLibraryPaths.add(picked);
+    this.logger.log(
+      `Library image for ${segment.id}: ${category}/${sceneId} ← ${picked}`,
+    );
+    return true;
+  }
+
+  private async maybeCacheToLibrary(
+    segment: ScriptSegment,
+    libraryRoot: string,
+    fittedPath: string,
+  ): Promise<void> {
+    const category = segment.visualSceneCategory?.trim();
+    const sceneId = segment.visualSceneId?.trim();
+    if (!category || !sceneId) {
+      return;
+    }
+
+    try {
+      const existing = await pickLibraryImage(libraryRoot, category, sceneId);
+      if (existing) {
+        return; // already have at least one variant for this scene
+      }
+      const jpeg = await readFile(fittedPath);
+      const saved = await saveLibraryImage({
+        libraryRoot,
+        category,
+        sceneId,
+        jpegBuffer: jpeg,
+      });
+      this.logger.log(
+        `Cached Wan image into library: ${category}/${sceneId} → ${saved}`,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Could not cache image to library (${message})`);
+    }
   }
 
   private buildAiPrompt(segment: ScriptSegment): string {
@@ -256,6 +336,17 @@ export class ImageService {
 
     const arrayBuffer = await response.arrayBuffer();
     await this.fitBuffer(Buffer.from(arrayBuffer), outputPath);
+  }
+
+  private async fitFile(inputPath: string, outputPath: string): Promise<void> {
+    await sharp(inputPath)
+      .rotate()
+      .resize(VIDEO_WIDTH, VIDEO_HEIGHT, {
+        fit: 'cover',
+        position: 'attention',
+      })
+      .jpeg({ quality: 85 })
+      .toFile(outputPath);
   }
 
   private async fitBuffer(raw: Buffer, outputPath: string): Promise<void> {

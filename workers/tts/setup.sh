@@ -46,4 +46,4 @@ echo
 echo "TTS worker ready."
 echo "Record a clone sample: yarn tts:record"
 echo "Start it with: yarn tts:serve"
-echo "Then set TTS_PROVIDER=local in .env (Mac only; keep edge on Railway)"
+echo "Then set TTS_PROVIDER=local in .env (Mac only; keep edge for Docker/default)"

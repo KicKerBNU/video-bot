@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { join } from 'path';
 import { AppConfigService } from '../config/app-config.service';
-import { getLocalTimeZone } from '../common/local-timezone';
+import { getLocalTimeZone, toLocalDayId } from '../common/local-timezone';
 import { PipelineRunResult, PublishResult, TtsResult } from '../common/types';
 import { NewsService } from '../news/news.service';
 import { StoreService } from '../store/store.service';
@@ -211,6 +211,21 @@ export class DailyPipelineService {
         tiktokPostId: publishes.find((p) => p.platform === 'tiktok')?.postId,
         postedAt: new Date().toISOString(),
       });
+
+      const usedOnDay = toLocalDayId();
+      const sceneUsages = (script.segments ?? [])
+        .filter(
+          (segment) =>
+            Boolean(segment.visualSceneId) &&
+            Boolean(segment.visualSceneCategory),
+        )
+        .map((segment) => ({
+          category: segment.visualSceneCategory!,
+          sceneId: segment.visualSceneId!,
+          usedOnDay,
+          newsId: script.id,
+        }));
+      this.store.recordSceneUsages(sceneUsages);
 
       const emailed = publishes.some((p) => p.platform === 'email');
       const defaultLabel =

@@ -1,8 +1,15 @@
 import { createHash } from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { AppConfigService } from '../config/app-config.service';
-import { toLocalDayId } from '../common/local-timezone';
+import { localDayOffset, toLocalDayId } from '../common/local-timezone';
 import { VideoScript } from '../common/types';
+import { StoreService } from '../store/store.service';
+import {
+  VISUAL_ROTATION_DAYS,
+  VisualSceneDef,
+  findThemeRule,
+  getThemeScenes,
+} from './visual-scenes';
 
 interface DigestBullet {
   title?: string;
@@ -22,8 +29,13 @@ interface DigestPayload {
 @Injectable()
 export class NewsService {
   private readonly logger = new Logger(NewsService.name);
+  /** `${category}:${sceneId}` already chosen while building the current digest. */
+  private sessionSceneKeys = new Set<string>();
 
-  constructor(private readonly appConfig: AppConfigService) {}
+  constructor(
+    private readonly appConfig: AppConfigService,
+    private readonly store: StoreService,
+  ) {}
 
   async fetchLatestScripts(): Promise<VideoScript[]> {
     const url = this.appConfig.newsApiUrl;
@@ -120,6 +132,8 @@ export class NewsService {
     const headline =
       digest.headline?.trim() || bullets[0].title!.trim();
 
+    this.sessionSceneKeys = new Set();
+
     // One daily video script assembled from all bullets.
     const dailyScript = this.buildDailyDigestScript({
       dayId,
@@ -180,11 +194,7 @@ export class NewsService {
         title: 'AI news studio',
         summary: headline,
         spokenHint: "That's all for today",
-        searchQuery: 'news studio microphone desk',
-        imagePrompt: this.toImagePrompt(
-          'modern broadcast news desk with soft cinematic lighting, empty unmarked monitors turned off, microphone and city skyline bokeh through window',
-          'news studio microphone desk',
-        ),
+        ...this.studioVisualAssets(),
       },
     ];
 
@@ -237,11 +247,34 @@ export class NewsService {
   private toVisualAssets(
     title: string,
     summary?: string,
-  ): { searchQuery: string; imagePrompt: string } {
+  ): {
+    searchQuery: string;
+    imagePrompt: string;
+    visualSceneId?: string;
+    visualSceneCategory?: string;
+  } {
     const scene = this.resolveVisualScene(title, summary);
     return {
       searchQuery: scene.searchQuery,
       imagePrompt: this.toImagePrompt(scene.scene, scene.searchQuery),
+      visualSceneId: scene.visualSceneId,
+      visualSceneCategory: scene.visualSceneCategory,
+    };
+  }
+
+  private studioVisualAssets(): {
+    searchQuery: string;
+    imagePrompt: string;
+    visualSceneId: string;
+    visualSceneCategory: string;
+  } {
+    const scenes = getThemeScenes('studio');
+    const chosen = this.pickPooledScene('studio', scenes);
+    return {
+      searchQuery: chosen.searchQuery,
+      imagePrompt: this.toImagePrompt(chosen.scene, chosen.searchQuery),
+      visualSceneId: chosen.id,
+      visualSceneCategory: 'studio',
     };
   }
 
@@ -252,86 +285,61 @@ export class NewsService {
   private resolveVisualScene(
     title: string,
     summary?: string,
-  ): { searchQuery: string; scene: string } {
+  ): {
+    searchQuery: string;
+    scene: string;
+    visualSceneId?: string;
+    visualSceneCategory?: string;
+  } {
     const text = `${title} ${summary ?? ''}`.toLowerCase();
-
-    const rules: Array<{
-      test: RegExp;
-      searchQuery: string;
-      scene: string;
-    }> = [
-      {
-        test: /\b(ipo|stock exchange|nasdaq|nyse|wall street|public listing|goes public|share price|equity offering)\b/,
-        searchQuery: 'wall street stock exchange',
-        scene:
-          'New York Stock Exchange building facade and Wall Street financial district, Charging Bull area, American flags, stone architecture, busy Manhattan street, golden hour',
-      },
-      {
-        test: /\b(funding|financing|investment|investors|raises? \$|series [a-d]|valuation|capital raise|billion.?dollar round)\b/,
-        searchQuery: 'financial district skyline',
-        scene:
-          'Manhattan financial district skyline with glass skyscrapers, Wall Street canyon, luxury office tower exteriors, reflective windows, dusk city lights',
-      },
-      {
-        test: /\b(merger|acquisition|acquires|buyout|takeover)\b/,
-        searchQuery: 'corporate skyscraper handshake skyline',
-        scene:
-          'two modern glass corporate towers facing each other in a financial district, dramatic sky, editorial architecture photography',
-      },
-      {
-        test: /\b(security|cyber|hack|breach|malware|ransomware)\b/,
-        searchQuery: 'cybersecurity lock server room',
-        scene:
-          'dark server cage with a large physical padlock on a rack door, moody teal lighting, tense security atmosphere',
-      },
-      {
-        test: /\b(gpu|chip|semiconductor|nvidia|intel|tsmc|foundry|silicon)\b/,
-        searchQuery: 'semiconductor chip factory',
-        scene:
-          'close-up of semiconductor wafers and GPU hardware in a cleanroom fab, cyan lighting, precision machinery, no readable markings',
-      },
-      {
-        test: /\b(data center|infrastructure|cloud|server farm|compute)\b/,
-        searchQuery: 'data center server aisle',
-        scene:
-          'long aisle of data center server racks with blue LED glow, thick power cables, cold corridor perspective',
-      },
-      {
-        test: /\b(users|consumers?|mobile app|smartphone|chatbot|assistant)\b/,
-        searchQuery: 'people using smartphones city',
-        scene:
-          'crowded modern city plaza at night, people holding smartphones with soft glowing screens turned away from camera so no UI is readable, neon bokeh',
-      },
-      {
-        test: /\b(robot|humanoid|automation|factory)\b/,
-        searchQuery: 'humanoid robot factory',
-        scene:
-          'humanoid robot standing on a factory floor among industrial machines, cinematic side light, no logos',
-      },
-      {
-        test: /\b(regulation|congress|law|policy|lawsuit|antitrust|government)\b/,
-        searchQuery: 'government building columns',
-        scene:
-          'classical government building with tall stone columns and steps, overcast sky, authoritative editorial photo',
-      },
-      {
-        test: /\b(openai|anthropic|deepmind|model|llm|training)\b/,
-        searchQuery: 'ai research laboratory',
-        scene:
-          'AI research laboratory with GPU clusters and cable trays, cool blue light, scientists blurred in background out of focus, no screens with text',
-      },
-    ];
-
-    for (const rule of rules) {
-      if (rule.test.test(text)) {
-        return { searchQuery: rule.searchQuery, scene: rule.scene };
-      }
+    const rule = findThemeRule(text);
+    if (rule) {
+      const chosen = this.pickPooledScene(rule.category, rule.scenes);
+      return {
+        searchQuery: chosen.searchQuery,
+        scene: chosen.scene,
+        visualSceneId: chosen.id,
+        visualSceneCategory: rule.category,
+      };
     }
 
     return {
       searchQuery: this.toSearchQuery(title),
       scene: `${this.toSearchQuery(title)}, real-world technology scene, editorial news B-roll`,
     };
+  }
+
+  private pickPooledScene(
+    category: string,
+    pool: VisualSceneDef[],
+  ): VisualSceneDef {
+    const sinceDayId = localDayOffset(-(VISUAL_ROTATION_DAYS - 1));
+    const recent = new Set(
+      this.store.getRecentSceneIds(category, sinceDayId),
+    );
+    const lastUsed = this.store.getSceneLastUsedDays(category);
+
+    const unusedInSession = pool.filter(
+      (scene) => !this.sessionSceneKeys.has(`${category}:${scene.id}`),
+    );
+    const candidates = unusedInSession.length > 0 ? unusedInSession : pool;
+
+    const fresh = candidates.filter((scene) => !recent.has(scene.id));
+    const chosenPool = fresh.length > 0 ? fresh : candidates;
+    const chosen = [...chosenPool].sort((a, b) => {
+      const aDay = lastUsed.get(a.id) ?? '';
+      const bDay = lastUsed.get(b.id) ?? '';
+      if (aDay !== bDay) {
+        return aDay.localeCompare(bDay);
+      }
+      return a.id.localeCompare(b.id);
+    })[0];
+
+    this.sessionSceneKeys.add(`${category}:${chosen.id}`);
+    this.logger.log(
+      `Visual scene picked: ${category}/${chosen.id} (fresh=${fresh.length}, avoidedLast${VISUAL_ROTATION_DAYS}d=${recent.size})`,
+    );
+    return chosen;
   }
 
   private toImagePrompt(scene: string, searchQuery: string): string {

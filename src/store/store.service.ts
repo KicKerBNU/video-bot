@@ -39,6 +39,18 @@ export class StoreService implements OnModuleInit, OnModuleDestroy {
         started_at TEXT NOT NULL,
         finished_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS visual_scene_usage (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        category TEXT NOT NULL,
+        scene_id TEXT NOT NULL,
+        used_on_day TEXT NOT NULL,
+        news_id TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_visual_scene_usage_cat_day
+        ON visual_scene_usage (category, used_on_day);
     `);
     this.logger.log(`SQLite store ready at ${dbPath}`);
   }
@@ -147,5 +159,71 @@ export class StoreService implements OnModuleInit, OnModuleDestroy {
 
     this.lastRun = JSON.parse(row.payload) as PipelineRunResult;
     return this.lastRun;
+  }
+
+  /** Scene ids used for a category on/after a local day (inclusive). */
+  getRecentSceneIds(category: string, sinceDayId: string): string[] {
+    const rows = this.db
+      .prepare(
+        `
+        SELECT DISTINCT scene_id as sceneId
+        FROM visual_scene_usage
+        WHERE category = ? AND used_on_day >= ?
+        ORDER BY used_on_day DESC, id DESC
+        `,
+      )
+      .all(category, sinceDayId) as Array<{ sceneId: string }>;
+    return rows.map((row) => row.sceneId);
+  }
+
+  /** Latest used_on_day per scene id for a category (for LRU fallback). */
+  getSceneLastUsedDays(category: string): Map<string, string> {
+    const rows = this.db
+      .prepare(
+        `
+        SELECT scene_id as sceneId, MAX(used_on_day) as lastDay
+        FROM visual_scene_usage
+        WHERE category = ?
+        GROUP BY scene_id
+        `,
+      )
+      .all(category) as Array<{ sceneId: string; lastDay: string }>;
+    return new Map(rows.map((row) => [row.sceneId, row.lastDay]));
+  }
+
+  recordSceneUsages(
+    entries: Array<{
+      category: string;
+      sceneId: string;
+      usedOnDay: string;
+      newsId?: string;
+    }>,
+  ): void {
+    if (entries.length === 0) {
+      return;
+    }
+
+    const insert = this.db.prepare(
+      `
+      INSERT INTO visual_scene_usage (
+        category, scene_id, used_on_day, news_id, created_at
+      ) VALUES (
+        @category, @sceneId, @usedOnDay, @newsId, @createdAt
+      )
+      `,
+    );
+    const createdAt = new Date().toISOString();
+    const tx = this.db.transaction(() => {
+      for (const entry of entries) {
+        insert.run({
+          category: entry.category,
+          sceneId: entry.sceneId,
+          usedOnDay: entry.usedOnDay,
+          newsId: entry.newsId ?? null,
+          createdAt,
+        });
+      }
+    });
+    tx();
   }
 }

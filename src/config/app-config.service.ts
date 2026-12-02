@@ -26,7 +26,7 @@ export class AppConfigService {
     );
   }
 
-  /** `edge` (Railway / default) or `local` (Mac XTTS clone worker). */
+  /** `edge` (default) or `local` (Mac XTTS clone worker). */
   get ttsProvider(): 'edge' | 'local' {
     const value = (this.config.get<string>('TTS_PROVIDER') ?? 'edge')
       .trim()
@@ -297,5 +297,15 @@ export class AppConfigService {
 
   get outputDir(): string {
     return this.config.get<string>('OUTPUT_DIR') ?? 'output';
+  }
+
+  /**
+   * Local theme stills library (category/sceneId/*.jpg).
+   * Used before live Wan when a pooled scene already has cached images.
+   */
+  get imageLibraryDir(): string {
+    return (
+      this.config.get<string>('IMAGE_LIBRARY_DIR') ?? 'assets/image-library'
+    );
   }
 }
