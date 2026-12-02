@@ -14,4 +14,10 @@ export class PipelineController {
   status() {
     return this.pipeline.getStatus();
   }
+
+  /** Latest SIGNAL digest from GitHub JSON (no video generation). */
+  @Get('digest-preview')
+  digestPreview() {
+    return this.pipeline.getDigestPreview();
+  }
 }

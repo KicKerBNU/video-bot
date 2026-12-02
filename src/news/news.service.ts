@@ -58,6 +58,54 @@ export class NewsService {
     return scripts;
   }
 
+  /**
+   * Latest digest from GitHub JSON (ops / e2e). Does not invent content.
+   */
+  async getLatestDigestPreview(): Promise<{
+    sourceUrl: string;
+    entryCount: number;
+    digest: {
+      id: string;
+      timestamp?: string;
+      headline: string;
+      bullets: Array<{ title: string; summary: string; source?: string }>;
+    };
+  }> {
+    const sourceUrl = this.appConfig.newsApiUrl;
+    const entries = await this.fetchDigestEntries();
+    const latest = entries[0];
+    if (!latest) {
+      throw new Error('Digest JSON has no entries');
+    }
+
+    const bullets = (latest.bullets ?? [])
+      .filter((bullet) => bullet.title?.trim() && bullet.summary?.trim())
+      .map((bullet) => ({
+        title: bullet.title!.trim(),
+        summary: bullet.summary!.trim(),
+        source: bullet.source?.trim() || undefined,
+      }));
+
+    if (bullets.length === 0) {
+      throw new Error('Latest digest has no usable bullets');
+    }
+
+    const headline =
+      latest.headline?.trim() || bullets[0].title;
+    const dayId = toLocalDayId(latest.timestamp ?? new Date().toISOString());
+
+    return {
+      sourceUrl,
+      entryCount: entries.length,
+      digest: {
+        id: `digest-${dayId}`,
+        timestamp: latest.timestamp,
+        headline,
+        bullets,
+      },
+    };
+  }
+
   async fetchNextUnpublished(
     isPosted: (id: string) => boolean,
   ): Promise<VideoScript | null> {

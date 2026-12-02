@@ -56,6 +56,18 @@ To inspect videos on the host, uncomment the `./output:/app/output` bind mount i
 - `GET /health` — liveness
 - `POST /pipeline/run` — run today's job manually
 - `GET /pipeline/status` — last run + last posted item
+- `GET /pipeline/digest-preview` — latest GitHub digest (headline + bullets, no video)
+
+## E2E (Playwright)
+
+Requires Nest running locally (`http://127.0.0.1:3000`):
+
+```bash
+yarn playwright install chromium   # once
+yarn test:e2e:digest
+```
+
+Asserts the digest comes from GitHub `digests/data.json` (not Railway) and Nest’s preview matches `entries[0]`.
 
 ## macOS background service (auto daily run)
 

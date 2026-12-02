@@ -284,6 +284,7 @@ export class DailyPipelineService {
       skipPublish: this.appConfig.skipPublish,
       skipEmail: this.appConfig.skipEmail,
       resendConfigured: this.appConfig.isResendConfigured,
+      newsDigestUrl: this.appConfig.newsApiUrl,
       tts: {
         configuredProvider: this.appConfig.ttsProvider,
         localVoice: this.appConfig.localTtsVoice,
@@ -291,5 +292,10 @@ export class DailyPipelineService {
         local: localTts,
       },
     };
+  }
+
+  /** Read-only preview of the GitHub digest (no video render). */
+  getDigestPreview() {
+    return this.newsService.getLatestDigestPreview();
   }
 }
