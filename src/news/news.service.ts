@@ -1,4 +1,6 @@
 import { createHash } from 'crypto';
+import { mkdir, readFile, writeFile } from 'fs/promises';
+import { join } from 'path';
 import { Injectable, Logger } from '@nestjs/common';
 import { AppConfigService } from '../config/app-config.service';
 import { localDayOffset, toLocalDayId } from '../common/local-timezone';
@@ -17,14 +19,14 @@ interface DigestBullet {
   source?: string;
 }
 
-interface DigestPayload {
-  ok?: boolean;
-  digest?: {
-    timestamp?: string;
-    headline?: string;
-    bullets?: DigestBullet[];
-  };
+/** One day from digests/data.json (newest-first array). */
+interface DigestEntry {
+  timestamp?: string;
+  headline?: string;
+  bullets?: DigestBullet[];
 }
+
+const DIGEST_ID = /^digest-\d{4}-\d{2}-\d{2}$/;
 
 @Injectable()
 export class NewsService {
@@ -38,21 +40,76 @@ export class NewsService {
   ) {}
 
   async fetchLatestScripts(): Promise<VideoScript[]> {
-    const url = this.appConfig.newsApiUrl;
+    const entries = await this.fetchDigestEntries();
+    const history = Math.min(
+      this.appConfig.newsDigestHistory,
+      entries.length,
+    );
+    const selected = entries.slice(0, history);
+
+    this.sessionSceneKeys = new Set();
+    const scripts = selected.flatMap((entry, index) =>
+      this.normalizeDigestEntry(entry, index === 0),
+    );
+
+    this.logger.log(
+      `Normalized ${scripts.length} script(s) from ${selected.length} digest entr(y/ies)`,
+    );
+    return scripts;
+  }
+
+  async fetchNextUnpublished(
+    isPosted: (id: string) => boolean,
+  ): Promise<VideoScript | null> {
+    const scripts = await this.fetchLatestScripts();
+    const dailies = scripts.filter((script) => DIGEST_ID.test(script.id));
+
+    // Prefer today's local digest if unpublished.
+    const todayId = `digest-${toLocalDayId()}`;
+    const today = dailies.find(
+      (script) => script.id === todayId && !isPosted(script.id),
+    );
+    if (today) {
+      return today;
+    }
+
+    // Else oldest unpublished in history (catch-up after offline days).
+    const unpublished = dailies
+      .filter((script) => !isPosted(script.id))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    return unpublished[0] ?? null;
+  }
+
+  async fetchNextUnpublishedBullet(
+    isPosted: (id: string) => boolean,
+  ): Promise<VideoScript | null> {
+    const scripts = await this.fetchLatestScripts();
+    return (
+      scripts.find(
+        (script) => script.id.startsWith('bullet-') && !isPosted(script.id),
+      ) ?? null
+    );
+  }
+
+  private async fetchDigestEntries(): Promise<DigestEntry[]> {
+    const baseUrl = this.appConfig.newsApiUrl;
     const headers: Record<string, string> = {
       Accept: 'application/json',
+      'Cache-Control': 'no-cache',
     };
 
     if (this.appConfig.newsApiKey) {
       headers.Authorization = `Bearer ${this.appConfig.newsApiKey}`;
     }
 
-    this.logger.log(`Fetching digest from ${url}`);
-
     const maxAttempts = 4;
     let lastError: unknown;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      // Cache-bust: raw.githubusercontent.com can lag a few minutes.
+      const url = withCacheBust(baseUrl);
+      this.logger.log(`Fetching digest JSON from ${url}`);
+
       try {
         const response = await fetch(url, {
           headers,
@@ -61,15 +118,14 @@ export class NewsService {
         if (!response.ok) {
           const body = await response.text();
           throw new Error(
-            `News API failed (${response.status}): ${body.slice(0, 500)}`,
+            `Digest fetch failed (${response.status}): ${body.slice(0, 500)}`,
           );
         }
 
-        const payload = (await response.json()) as DigestPayload;
-        const scripts = this.normalizeDigest(payload);
-
-        this.logger.log(`Normalized ${scripts.length} script(s) from digest`);
-        return scripts;
+        const payload = (await response.json()) as unknown;
+        const entries = parseDigestEntries(payload);
+        await this.writeDigestCache(entries);
+        return entries;
       } catch (error) {
         lastError = error;
         const message = formatFetchError(error);
@@ -84,46 +140,34 @@ export class NewsService {
       }
     }
 
-    const message = formatFetchError(lastError);
-    throw new Error(`Digest fetch failed after ${maxAttempts} attempts: ${message}`);
-  }
-
-  async fetchNextUnpublished(
-    isPosted: (id: string) => boolean,
-  ): Promise<VideoScript | null> {
-    const scripts = await this.fetchLatestScripts();
-    // Prefer the combined daily digest for the once-per-day post.
-    const daily = scripts.find((script) => script.id.startsWith('digest-'));
-    if (daily && !isPosted(daily.id)) {
-      return daily;
+    const cached = await this.readDigestCache();
+    if (cached && cached.length > 0) {
+      this.logger.warn(
+        `Using cached digest JSON (${cached.length} entries) after network failure: ${formatFetchError(lastError)}`,
+      );
+      return cached;
     }
 
-    return null;
-  }
-
-  async fetchNextUnpublishedBullet(
-    isPosted: (id: string) => boolean,
-  ): Promise<VideoScript | null> {
-    const scripts = await this.fetchLatestScripts();
-    return (
-      scripts.find(
-        (script) => script.id.startsWith('bullet-') && !isPosted(script.id),
-      ) ?? null
+    throw new Error(
+      `Digest fetch failed after ${maxAttempts} attempts: ${formatFetchError(lastError)}`,
     );
   }
 
-  private normalizeDigest(payload: DigestPayload): VideoScript[] {
-    const digest = payload.digest;
-    if (!digest) {
-      throw new Error('Digest API response missing digest object');
-    }
-
+  private normalizeDigestEntry(
+    digest: DigestEntry,
+    resetSession: boolean,
+  ): VideoScript[] {
     const bullets = (digest.bullets ?? []).filter(
       (bullet) => bullet.title?.trim() && bullet.summary?.trim(),
     );
 
     if (bullets.length === 0) {
-      this.logger.warn('Digest has no usable bullets');
+      this.logger.warn('Digest has no usable bullets — skipping entry');
+      return [];
+    }
+
+    if (!digest.headline?.trim() && !bullets[0]?.title?.trim()) {
+      this.logger.warn('Digest missing headline and titles — skipping entry');
       return [];
     }
 
@@ -132,9 +176,10 @@ export class NewsService {
     const headline =
       digest.headline?.trim() || bullets[0].title!.trim();
 
-    this.sessionSceneKeys = new Set();
+    if (resetSession) {
+      this.sessionSceneKeys = new Set();
+    }
 
-    // One daily video script assembled from all bullets.
     const dailyScript = this.buildDailyDigestScript({
       dayId,
       headline,
@@ -142,7 +187,6 @@ export class NewsService {
       publishedAt,
     });
 
-    // Also expose each bullet as its own script (stable ids) for future use.
     const bulletScripts = bullets.map((bullet, index) =>
       this.buildBulletScript({
         dayId,
@@ -153,6 +197,39 @@ export class NewsService {
     );
 
     return [dailyScript, ...bulletScripts];
+  }
+
+  private cachePath(): string {
+    return join(process.cwd(), this.appConfig.dataDir, 'digest-cache.json');
+  }
+
+  private async writeDigestCache(entries: DigestEntry[]): Promise<void> {
+    try {
+      const dir = join(process.cwd(), this.appConfig.dataDir);
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        this.cachePath(),
+        JSON.stringify(
+          { cachedAt: new Date().toISOString(), entries },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Could not write digest cache (${message})`);
+    }
+  }
+
+  private async readDigestCache(): Promise<DigestEntry[] | null> {
+    try {
+      const raw = await readFile(this.cachePath(), 'utf8');
+      const parsed = JSON.parse(raw) as { entries?: unknown };
+      return parseDigestEntries(parsed.entries ?? parsed);
+    } catch {
+      return null;
+    }
   }
 
   private buildDailyDigestScript(params: {
@@ -444,6 +521,53 @@ export class NewsService {
       .replace(/^-+|-+$/g, '')
       .slice(0, 48);
   }
+}
+
+function withCacheBust(url: string): string {
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}t=${Date.now()}`;
+}
+
+/** Accept GitHub array (preferred) or legacy `{ digest: {...} }` / single object. */
+function parseDigestEntries(payload: unknown): DigestEntry[] {
+  if (Array.isArray(payload)) {
+    const entries = payload.filter(isDigestEntry);
+    if (entries.length === 0) {
+      throw new Error('Digest JSON array is empty or has no valid entries');
+    }
+    return entries;
+  }
+
+  if (payload && typeof payload === 'object') {
+    const obj = payload as { digest?: unknown; entries?: unknown };
+    if (Array.isArray(obj.entries)) {
+      return parseDigestEntries(obj.entries);
+    }
+    if (obj.digest && typeof obj.digest === 'object') {
+      if (!isDigestEntry(obj.digest)) {
+        throw new Error('Legacy digest object missing usable fields');
+      }
+      return [obj.digest];
+    }
+    if (isDigestEntry(payload)) {
+      return [payload];
+    }
+  }
+
+  throw new Error('Digest JSON must be a non-empty array of digest entries');
+}
+
+function isDigestEntry(value: unknown): value is DigestEntry {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const entry = value as DigestEntry;
+  const hasHeadline = Boolean(entry.headline?.trim());
+  const bullets = Array.isArray(entry.bullets) ? entry.bullets : [];
+  const usableBullets = bullets.some(
+    (bullet) => bullet?.title?.trim() && bullet?.summary?.trim(),
+  );
+  return hasHeadline || usableBullets;
 }
 
 /** Include undici/Node cause (ENOTFOUND, ECONNRESET, etc.) — plain "fetch failed" hides it. */

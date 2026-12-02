@@ -10,7 +10,7 @@ NestJS service that fetches a daily AI news script, renders a vertical TikTok/Re
 ```bash
 yarn install
 cp .env.example .env
-# Fill in NEWS_API_URL, Twitter, and TikTok credentials
+# NEWS_API_URL defaults to GitHub digests/data.json; fill Twitter/TikTok if publishing
 # TTS uses free Microsoft Edge neural voices (no API key)
 # Optional: yarn tts:setup && yarn tts:record && TTS_PROVIDER=local for a cloned voice
 # Requires ffmpeg on PATH (brew install ffmpeg) for local non-Docker runs
@@ -165,7 +165,7 @@ Without a working AI provider, the bot falls back to Openverse stills automatica
 ## Daily flow
 
 1. Cron (`CRON_SCHEDULE`, default `1 8 * * *`) runs at **08:01 in this machine's local timezone** (`CRON_TIMEZONE` defaults to the OS timezone). If today's digest isn't ready or the fetch fails, it retries up to **10 times every 10 minutes** (`PIPELINE_RETRY_ATTEMPTS` / `PIPELINE_RETRY_DELAY_MS`).
-2. Fetches `NEWS_API_URL` (`/api/digest`) and builds today's video script from `headline` + `bullets` (digest id uses the local calendar day)
+2. Fetches SIGNAL digest JSON from GitHub (`NEWS_API_URL` → `digests/data.json`, newest first). Uses `entries[0]` for today; keeps a short history for catch-up. Offline: falls back to `data/digest-cache.json`. Builds the script from `headline` + `bullets` (digest id uses the local calendar day)
 3. TTS with word timestamps — Edge always, plus local XTTS clone when the voice pack is ready (both videos emailed)
 4. Images per segment: library hit when the theme/scene is cached, otherwise live Wan (then cached) / Openverse fallback
 5. Custom FFmpeg engine renders 1080×1920 slideshow video (no on-screen script text)
@@ -173,21 +173,28 @@ Without a working AI provider, the bot falls back to Openverse stills automatica
 7. Publishes to Twitter/X and TikTok (or emails assets when `SKIP_PUBLISH=true`). Email attaches `video.mp4` + captions
 8. Stores the digest id (`digest-YYYY-MM-DD`) in SQLite so it is not posted again
 
-## News API shape
+## Digest JSON (GitHub)
 
-Expected response from `GET /api/digest`:
+Source of truth (no Railway / Express):
+
+`https://raw.githubusercontent.com/KicKerBNU/tech-news/master/digests/data.json`
+
+Top-level value is an array (newest first). The pipeline uses index `0` as today’s digest:
 
 ```json
-{
-  "ok": true,
-  "digest": {
-    "timestamp": "2026-08-12T08:00:01.919695+00:00",
-    "headline": "...",
+[
+  {
+    "timestamp": "2026-12-02T08:00:00+00:00",
+    "headline": "one plain-language line",
     "bullets": [
-      { "title": "...", "summary": "...", "source": "TechStartups" }
+      {
+        "title": "plain-language title",
+        "summary": "1-2 sentences with stakes",
+        "source": "Outlet name"
+      }
     ]
   }
-}
+]
 ```
 
-The pipeline posts one daily video (`digest-YYYY-MM-DD`) assembled from all bullets. Individual bullet scripts are also normalized and stored with stable ids for later use.
+The pipeline posts one daily video (`digest-YYYY-MM-DD`) assembled from all bullets. Stories are taken only from this file — nothing is invented.

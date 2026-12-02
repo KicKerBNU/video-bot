@@ -10,8 +10,22 @@ export class AppConfigService {
     return Number(this.config.get<string>('PORT') ?? 3000);
   }
 
+  /**
+   * SIGNAL digest JSON (GitHub raw). Newest entry first.
+   * Default: public tech-news digests/data.json — no Railway/API server.
+   */
   get newsApiUrl(): string {
-    return this.config.getOrThrow<string>('NEWS_API_URL');
+    const configured = this.config.get<string>('NEWS_API_URL')?.trim();
+    if (configured) {
+      return configured;
+    }
+    return 'https://raw.githubusercontent.com/KicKerBNU/tech-news/master/digests/data.json';
+  }
+
+  /** How many newest digest entries to consider (catch-up after offline days). */
+  get newsDigestHistory(): number {
+    const value = Number(this.config.get<string>('NEWS_DIGEST_HISTORY') ?? 7);
+    return Number.isFinite(value) && value >= 1 ? Math.floor(value) : 7;
   }
 
   get newsApiKey(): string | undefined {
